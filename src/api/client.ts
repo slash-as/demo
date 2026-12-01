@@ -1,5 +1,32 @@
-// Configurazione API
-const API_BASE_URL = 'https://br-frosty-feather-bht6iizc-api.compute.c-10.eu-central-1.aws.neon.tech';
+import { createAuthClient } from '@neon/auth';
+
+/**
+ * Backend Nebula (Neon Functions) e Neon Auth.
+ * Gli URL sono pubblici: le variabili VITE_* permettono di cambiarli
+ * senza toccare il codice (vedi .env.example).
+ */
+const DEFAULT_API_BASE_URL =
+  'https://br-frosty-feather-bht6iizc-api.compute.c-10.eu-central-1.aws.neon.tech';
+const DEFAULT_AUTH_BASE_URL =
+  'https://ep-sweet-pond-bh26q3q1.neonauth.c-10.eu-central-1.aws.neon.tech/neondb/auth';
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? DEFAULT_API_BASE_URL).replace(/\/+$/, '');
+const AUTH_BASE_URL = (import.meta.env.VITE_NEON_AUTH_URL ?? DEFAULT_AUTH_BASE_URL).replace(/\/+$/, '');
+
+const SESSION_STORAGE_KEY = 'nebula:session';
+
+const authClient = createAuthClient(AUTH_BASE_URL);
+
+// Il plugin JWT di Better Auth espone `/token` a runtime; il tipo del client
+// vanilla non include il metodo, quindi lo descriviamo esplicitamente qui.
+interface TokenAuthClient {
+  token: () => Promise<{
+    data: { token: string } | null;
+    error: { message?: string } | null;
+  }>;
+}
+
+const tokenClient = authClient as unknown as TokenAuthClient;
 
 // Tipi snapshot dal backend
 export interface Snapshot {
@@ -75,555 +102,291 @@ export interface DbStats {
   }>;
 }
 
+interface AuthErrorLike {
+  code?: string;
+  message?: string;
+  status?: number;
+}
+
+function authErrorMessage(error: unknown): string {
+  const value = (error ?? {}) as AuthErrorLike;
+  const code = String(value.code ?? '');
+  const message = String(value.message ?? '');
+
+  switch (code) {
+    case 'USER_ALREADY_EXISTS':
+    case 'EMAIL_ALREADY_EXISTS':
+      return 'Esiste già un account con questa email. Prova ad accedere.';
+    case 'INVALID_EMAIL':
+      return 'Inserisci un indirizzo email valido.';
+    case 'INVALID_EMAIL_OR_PASSWORD':
+    case 'INVALID_PASSWORD':
+    case 'INVALID_CREDENTIALS':
+      return 'Email o password non corretti.';
+    case 'USER_NOT_FOUND':
+      return 'Nessun account trovato con questa email.';
+    case 'PASSWORD_TOO_SHORT':
+      return 'La password deve avere almeno 8 caratteri.';
+    default:
+      break;
+  }
+
+  if (message && !/invalid|failed|error/i.test(message)) return message;
+  return 'Operazione non riuscita. Controlla i dati e riprova.';
+}
+
+function jwtExpiry(token: string): number {
+  try {
+    const encoded = token.split('.')[1];
+    if (!encoded) throw new Error('Token non valido');
+
+    const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
+    const payload = JSON.parse(atob(padded)) as { exp?: number };
+
+    return typeof payload.exp === 'number'
+      ? payload.exp * 1000 - 30_000
+      : Date.now() + 10 * 60 * 1000;
+  } catch {
+    return Date.now() + 10 * 60 * 1000;
+  }
+}
+
 // Client API con supporto per utenti autenticati e non
 export class NeonApiClient {
   private token: string | null = null;
+  private tokenExpiresAt = 0;
 
-  // Ottieni il JWT token per le richieste API (se disponibile)
-  private async getAuthToken(): Promise<string | null> {
-    // Se abbiamo già un token, lo restituiamo
-    if (this.token) {
-      return this.token;
-    }
-
-    // Prova a ottenere il token dal localStorage
-    const storedToken = localStorage.getItem('nebula:token');
-    if (storedToken) {
-      this.token = storedToken;
-      return this.token;
-    }
-
-    // Se non abbiamo un token, restituiamo null (utente non autenticato)
-    return null;
+  private hasSessionFlag(): boolean {
+    return localStorage.getItem(SESSION_STORAGE_KEY) === '1';
   }
 
-  // Imposta il token JWT (dopo il login)
-  setToken(token: string): void {
-    this.token = token;
-    localStorage.setItem('nebula:token', token);
+  private markSession(): void {
+    localStorage.setItem(SESSION_STORAGE_KEY, '1');
   }
 
-  // Rimuovi il token (dopo il logout)
-  clearToken(): void {
+  private clearSession(): void {
+    localStorage.removeItem(SESSION_STORAGE_KEY);
     this.token = null;
-    localStorage.removeItem('nebula:token');
+    this.tokenExpiresAt = 0;
   }
 
-  // Carica lo snapshot iniziale (funziona anche per utenti non autenticati)
-  async loadSnapshot(): Promise<Snapshot> {
-    // For deployed version, we'll use mock data
-    // In production, you would use the real backend
-    if (window.location.hostname === 'slash-as.github.io') {
-      const mockUser = localStorage.getItem('nebula:me');
-      const user = mockUser ? JSON.parse(mockUser) : null;
-      
-      // Carica dati da localStorage per utenti non autenticati
-      const posts = JSON.parse(localStorage.getItem('nebula:posts') || '[]');
-      const comments = JSON.parse(localStorage.getItem('nebula:comments') || '[]');
-      const users = JSON.parse(localStorage.getItem('nebula:users') || '[]');
-      
-      const mockSnapshot: Snapshot = {
-        me: user,
-        users: users,
-        posts: posts,
-        comments: comments,
-        follows: [],
-        stats: {
-          users: users.length,
-          posts: posts.length,
-          comments: comments.length,
-          likes: posts.reduce((sum: number, post: any) => sum + post.like_count, 0),
-          follows: 0
-        },
-        revision: '1',
-        services: {
-          realtime: false,
-          storage: false
-        }
-      };
-      
-      return mockSnapshot;
+  /**
+   * Recupera un JWT fresco da Neon Auth usando la sessione del browser.
+   * Il token dura 15 minuti: lo teniamo in memoria e lo rinnoviamo quando serve.
+   */
+  private async fetchToken(): Promise<string | null> {
+    try {
+      const { data, error } = await tokenClient.token();
+      if (error || !data?.token) return null;
+
+      this.token = data.token;
+      this.tokenExpiresAt = jwtExpiry(data.token);
+      return this.token;
+    } catch {
+      return null;
     }
-    
-    // For local development, use the real backend
+  }
+
+  private async getAuthToken(): Promise<string | null> {
+    if (this.token && Date.now() < this.tokenExpiresAt) return this.token;
+    if (!this.hasSessionFlag()) return null;
+    return this.fetchToken();
+  }
+
+  private async requireToken(): Promise<string> {
     const token = await this.getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/bootstrap`, {
+    if (!token) throw new Error('Accedi per continuare.');
+    return token;
+  }
+
+  private async requestJson<T>(
+    path: string,
+    init: RequestInit,
+    token: string | null,
+  ): Promise<T> {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
       headers: {
-        'Authorization': token ? `Bearer ${token}` : '',
         'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers ?? {}),
       },
     });
 
+    if (response.status === 401) {
+      this.clearSession();
+      throw new Error('Sessione scaduta. Accedi di nuovo.');
+    }
+
     if (!response.ok) {
-      throw new Error(`Failed to load snapshot: ${response.status}`);
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(payload?.error ?? `Richiesta non riuscita (${response.status}).`);
     }
 
-    return response.json();
+    return (await response.json()) as T;
   }
 
-  // Ottieni lo stato di autenticazione corrente
-  async getSession() {
-    try {
-      // For deployed version, check if we have a mock user
-      if (window.location.hostname === 'slash-as.github.io') {
-        const mockUser = localStorage.getItem('nebula:me');
-        const user = mockUser ? JSON.parse(mockUser) : null;
-        return { user, authenticated: !!user };
-      }
-      
-      // For local development, use the real backend
-      const token = await this.getAuthToken();
-      if (!token) {
-        return { user: null, authenticated: false };
-      }
-      
-      const response = await fetch(`${API_BASE_URL}/me`, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-        },
-      });
-      
-      if (response.ok) {
-        const user = await response.json();
-        return { user, authenticated: true };
-      } else {
-        return { user: null, authenticated: false };
-      }
-    } catch {
-      return { user: null, authenticated: false };
+  private async requestSnapshot(token: string | null): Promise<Snapshot | null> {
+    const response = await fetch(`${API_BASE_URL}/bootstrap`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      cache: 'no-store',
+    });
+
+    if (response.status === 401) return null;
+
+    if (!response.ok) {
+      throw new Error(`Impossibile caricare la timeline (${response.status}).`);
     }
+
+    return (await response.json()) as Snapshot;
   }
 
-  // Login con email/username e password
-  async signIn(identifier: string, password: string) {
+  /**
+   * Carica lo snapshot pubblico o quello dell'utente autenticato.
+   * Funziona anche senza account: in quel caso `me` è `null`.
+   */
+  async loadSnapshot(): Promise<Snapshot> {
+    const token = await this.getAuthToken();
+    let snapshot = await this.requestSnapshot(token);
+
+    if (!snapshot && token) {
+      // Token scaduto o sessione revocata: riprova come visitatore.
+      this.clearSession();
+      snapshot = await this.requestSnapshot(null);
+    }
+
+    if (!snapshot) {
+      throw new Error('Impossibile caricare la timeline pubblica.');
+    }
+
+    return snapshot;
+  }
+
+  // Login con email e password (Neon Auth)
+  async signIn(email: string, password: string): Promise<Snapshot> {
     try {
-      // For deployed version, we'll use a simple mock token
-      // In production, you would implement proper authentication
-      if (window.location.hostname === 'slash-as.github.io') {
-        // Mock token for demo purposes
-        const mockToken = 'mock-jwt-token-' + Math.random().toString(36).substr(2, 9);
-        this.setToken(mockToken);
-        
-        // Create a mock user
-        const mockUser = {
-          id: 1,
-          username: identifier.includes('@') ? identifier.split('@')[0] : identifier,
-          email: identifier.includes('@') ? identifier : `${identifier}@demo.com`,
-          bio: '',
-          avatar_url: '',
-          created_at: new Date().toISOString()
-        };
-        
-        // Store mock user
-        localStorage.setItem('nebula:me', JSON.stringify(mockUser));
-        
-        return { success: true, token: mockToken };
-      }
-      
-      // For local development, try to use the backend auth endpoints
-      const response = await fetch(`${API_BASE_URL}/auth/signin`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ identifier, password }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Login fallito. Verifica email e password.');
-      }
-
-      const { token } = await response.json();
-      this.setToken(token);
-      
-      return { success: true, token };
+      const { error } = await authClient.signIn.email({ email, password });
+      if (error) throw error;
     } catch (error) {
-      throw new Error(error instanceof Error ? error.message : 'Login fallito. Verifica email e password.');
+      throw new Error(authErrorMessage(error));
     }
+
+    this.markSession();
+    this.token = null;
+    this.tokenExpiresAt = 0;
+
+    const snapshot = await this.loadSnapshot();
+    if (!snapshot.me) {
+      this.clearSession();
+      throw new Error('Accesso riuscito, ma il profilo Nebula non è disponibile. Riprova.');
+    }
+
+    return snapshot;
   }
 
-  // Registrazione con email, username e password
-  async signUp(email: string, password: string, username: string) {
+  // Registrazione con email, password e username (Neon Auth)
+  async signUp(email: string, password: string, username: string): Promise<Snapshot> {
     try {
-      // For deployed version, we'll use a simple mock token
-      // In production, you would implement proper authentication
-      if (window.location.hostname === 'slash-as.github.io') {
-        // Mock token for demo purposes
-        const mockToken = 'mock-jwt-token-' + Math.random().toString(36).substr(2, 9);
-        this.setToken(mockToken);
-        
-        // Create a mock user
-        const mockUser = {
-          id: 1,
-          username: username,
-          email: email,
-          bio: '',
-          avatar_url: '',
-          created_at: new Date().toISOString()
-        };
-        
-        // Store mock user
-        localStorage.setItem('nebula:me', JSON.stringify(mockUser));
-        
-        return { success: true, token: mockToken };
-      }
-      
-      // For local development, try to use the backend auth endpoints
-      const response = await fetch(`${API_BASE_URL}/auth/signup`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ email, password, username }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Registrazione fallita. L\'email potrebbe essere già usata.');
-      }
-
-      const { token } = await response.json();
-      this.setToken(token);
-      
-      return { success: true, token };
+      const { error } = await authClient.signUp.email({ email, password, name: username });
+      if (error) throw error;
     } catch (error) {
-      throw new Error(error instanceof Error ? error.message : 'Registrazione fallita.');
+      throw new Error(authErrorMessage(error));
     }
+
+    this.markSession();
+    this.token = null;
+    this.tokenExpiresAt = 0;
+
+    const snapshot = await this.loadSnapshot();
+    if (!snapshot.me) {
+      this.clearSession();
+      throw new Error('Account creato, ma il profilo Nebula non è disponibile. Riprova ad accedere.');
+    }
+
+    return snapshot;
   }
 
   // Logout
-  async signOut() {
-    this.clearToken();
-    return { success: true };
+  async signOut(): Promise<void> {
+    try {
+      await authClient.signOut();
+    } catch {
+      // La sessione locale va comunque ripulita.
+    }
+    this.clearSession();
   }
 
   // Crea un nuovo post (solo per utenti autenticati)
-  async createPost(content: string, mediaUrl?: string | null) {
-    // Check if user is authenticated
-    const isDeployed = window.location.hostname === 'slash-as.github.io';
-    const isAuthenticated = isDeployed ? 
-      !!localStorage.getItem('nebula:me') : 
-      !!(await this.getAuthToken());
-    
-    if (!isAuthenticated) {
-      throw new Error('Authentication required to create posts');
-    }
-    
-    // For deployed version, we'll simulate creating a post
-    if (isDeployed) {
-      const mockUser = JSON.parse(localStorage.getItem('nebula:me') || '{}');
-      
-      const mockPost = {
-        id: Date.now(),
-        user_id: mockUser.id,
-        content,
-        media_url: mediaUrl || null,
-        created_at: new Date().toISOString(),
-        username: mockUser.username,
-        avatar_url: mockUser.avatar_url,
-        like_count: 0,
-        comment_count: 0,
-        liked: 0,
-        is_following: 0
-      };
-      
-      // Store the post in localStorage for demo purposes
-      const posts = JSON.parse(localStorage.getItem('nebula:posts') || '[]');
-      posts.unshift(mockPost);
-      localStorage.setItem('nebula:posts', JSON.stringify(posts));
-      
-      return mockPost;
-    }
-    
-    // For local development, use the real backend
-    const token = await this.getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/posts`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
+  async createPost(content: string, mediaUrl?: string | null): Promise<Snapshot> {
+    const token = await this.requireToken();
+    return this.requestJson<Snapshot>(
+      '/posts',
+      {
+        method: 'POST',
+        body: JSON.stringify({ content, mediaUrl: mediaUrl ?? null }),
       },
-      body: JSON.stringify({ content, media_url: mediaUrl }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to create post: ${response.status}`);
-    }
-
-    return response.json();
+      token,
+    );
   }
 
   // Elimina un post
-  async deletePost(postId: number) {
-    const token = await this.getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/posts/${postId}`, {
-      method: 'DELETE',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to delete post: ${response.status}`);
-    }
-
-    return response.json();
+  async deletePost(postId: number): Promise<Snapshot> {
+    const token = await this.requireToken();
+    return this.requestJson<Snapshot>(`/posts/${postId}`, { method: 'DELETE' }, token);
   }
 
-  // Aggiungi/un like a un post
-  async toggleLike(postId: number) {
-    // For deployed version, we'll simulate toggling a like
-    if (window.location.hostname === 'slash-as.github.io') {
-      const posts = JSON.parse(localStorage.getItem('nebula:posts') || '[]');
-      const post = posts.find((p: any) => p.id === postId);
-      
-      if (!post) {
-        throw new Error('Post not found');
-      }
-      
-      // Toggle like state
-      post.liked = post.liked === 1 ? 0 : 1;
-      post.like_count += post.liked === 1 ? 1 : -1;
-      
-      localStorage.setItem('nebula:posts', JSON.stringify(posts));
-      
-      return post;
-    }
-    
-    // For local development, use the real backend
-    const token = await this.getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/posts/${postId}/like`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to toggle like: ${response.status}`);
-    }
-
-    return response.json();
-  }
-
-  // Ottieni tutti i post pubblicamente disponibili
-  async getPublicPosts() {
-    // For deployed version, we'll return posts from localStorage
-    if (window.location.hostname === 'slash-as.github.io') {
-      const posts = JSON.parse(localStorage.getItem('nebula:posts') || '[]');
-      return posts;
-    }
-    
-    // For local development, use the real backend without authentication
-    const response = await fetch(`${API_BASE_URL}/posts`);
-    
-    if (!response.ok) {
-      throw new Error(`Failed to fetch posts: ${response.status}`);
-    }
-
-    return response.json();
+  // Mette/toglie un like a un post
+  async toggleLike(postId: number): Promise<Snapshot> {
+    const token = await this.requireToken();
+    return this.requestJson<Snapshot>(`/posts/${postId}/like`, { method: 'POST' }, token);
   }
 
   // Aggiungi un commento a un post (solo per utenti autenticati)
-  async addComment(postId: number, content: string) {
-    // Check if user is authenticated
-    const isDeployed = window.location.hostname === 'slash-as.github.io';
-    const isAuthenticated = isDeployed ? 
-      !!localStorage.getItem('nebula:me') : 
-      !!(await this.getAuthToken());
-    
-    if (!isAuthenticated) {
-      throw new Error('Authentication required to add comments');
-    }
-    
-    // For deployed version, we'll simulate adding a comment
-    if (isDeployed) {
-      const mockUser = JSON.parse(localStorage.getItem('nebula:me') || '{}');
-      
-      const comments = JSON.parse(localStorage.getItem('nebula:comments') || '[]');
-      const newComment = {
-        id: Date.now(),
-        post_id: postId,
-        user_id: mockUser.id,
-        content,
-        created_at: new Date().toISOString(),
-        username: mockUser.username,
-        avatar_url: mockUser.avatar_url
-      };
-      
-      comments.push(newComment);
-      localStorage.setItem('nebula:comments', JSON.stringify(comments));
-      
-      // Update post comment count
-      const posts = JSON.parse(localStorage.getItem('nebula:posts') || '[]');
-      const post = posts.find((p: any) => p.id === postId);
-      if (post) {
-        post.comment_count = comments.filter((c: any) => c.post_id === postId).length;
-        localStorage.setItem('nebula:posts', JSON.stringify(posts));
-      }
-      
-      return newComment;
-    }
-    
-    // For local development, use the real backend
-    const token = await this.getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/posts/${postId}/comments`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
+  async addComment(postId: number, content: string): Promise<Snapshot> {
+    const token = await this.requireToken();
+    return this.requestJson<Snapshot>(
+      `/posts/${postId}/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ content }),
       },
-      body: JSON.stringify({ content }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to add comment: ${response.status}`);
-    }
-
-    return response.json();
-  }
-
-  // Ottieni i commenti di un post (funziona anche per utenti non autenticati)
-  async getComments(postId: number) {
-    // For deployed version, we'll return comments from localStorage
-    if (window.location.hostname === 'slash-as.github.io') {
-      const comments = JSON.parse(localStorage.getItem('nebula:comments') || '[]');
-      return comments.filter((c: any) => c.post_id === postId);
-    }
-    
-    // For local development, use the real backend without authentication
-    const response = await fetch(`${API_BASE_URL}/posts/${postId}/comments`);
-    
-    if (!response.ok) {
-      throw new Error(`Failed to fetch comments: ${response.status}`);
-    }
-
-    return response.json();
+      token,
+    );
   }
 
   // Segui/unfollow un utente (solo per utenti autenticati)
-  async toggleFollow(userId: number) {
-    // Check if user is authenticated
-    const isDeployed = window.location.hostname === 'slash-as.github.io';
-    const isAuthenticated = isDeployed ? 
-      !!localStorage.getItem('nebula:me') : 
-      !!(await this.getAuthToken());
-    
-    if (!isAuthenticated) {
-      throw new Error('Authentication required to follow users');
-    }
-    
-    // For deployed version, we'll simulate toggling a follow
-    if (isDeployed) {
-      const mockUser = JSON.parse(localStorage.getItem('nebula:me') || '{}');
-      const follows = JSON.parse(localStorage.getItem('nebula:follows') || '[]');
-      const existingFollow = follows.find((f: any) => f.follower_id === mockUser.id && f.followee_id === userId);
-      
-      if (existingFollow) {
-        // Remove follow
-        const updatedFollows = follows.filter((f: any) => !(f.follower_id === mockUser.id && f.followee_id === userId));
-        localStorage.setItem('nebula:follows', JSON.stringify(updatedFollows));
-        return { success: true, following: false };
-      } else {
-        // Add follow
-        const newFollow = {
-          follower_id: mockUser.id,
-          followee_id: userId,
-          created_at: new Date().toISOString()
-        };
-        follows.push(newFollow);
-        localStorage.setItem('nebula:follows', JSON.stringify(follows));
-        return { success: true, following: true };
-      }
-    }
-    
-    // For local development, use the real backend
-    const token = await this.getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/users/${userId}/follow`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to toggle follow: ${response.status}`);
-    }
-
-    return response.json();
-  }
-
-  // Ottieni un profilo utente (funziona anche per utenti non autenticati)
-  async getUserProfile(userId: number) {
-    // For deployed version, we'll return user from localStorage
-    if (window.location.hostname === 'slash-as.github.io') {
-      const users = JSON.parse(localStorage.getItem('nebula:users') || '[]');
-      return users.find((u: any) => u.id === userId);
-    }
-    
-    // For local development, use the real backend without authentication
-    const response = await fetch(`${API_BASE_URL}/users/${userId}`);
-    
-    if (!response.ok) {
-      throw new Error(`Failed to fetch user profile: ${response.status}`);
-    }
-
-    return response.json();
+  async toggleFollow(userId: number): Promise<Snapshot> {
+    const token = await this.requireToken();
+    return this.requestJson<Snapshot>(`/users/${userId}/follow`, { method: 'POST' }, token);
   }
 
   // Aggiorna il profilo utente
-  async updateProfile(bio: string, avatarUrl: string) {
-    const token = await this.getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/me`, {
-      method: 'PATCH',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
+  async updateProfile(bio: string, avatarUrl: string): Promise<Snapshot> {
+    const token = await this.requireToken();
+    return this.requestJson<Snapshot>(
+      '/me',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ bio, avatarUrl }),
       },
-      body: JSON.stringify({ bio, avatar_url: avatarUrl }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to update profile: ${response.status}`);
-    }
-
-    return response.json();
+      token,
+    );
   }
 
-  // Ottieni tutti gli utenti (funziona anche per utenti non autenticati)
-  async getAllUsers() {
-    // For deployed version, we'll return users from localStorage
-    if (window.location.hostname === 'slash-as.github.io') {
-      const users = JSON.parse(localStorage.getItem('nebula:users') || '[]');
-      return users;
-    }
-    
-    // For local development, use the real backend without authentication
-    const response = await fetch(`${API_BASE_URL}/users`);
-    
-    if (!response.ok) {
-      throw new Error(`Failed to fetch users: ${response.status}`);
-    }
-
-    return response.json();
-  }
-
-  // Upload file per media (immagini/video)
+  // Upload immagine per media o avatar (solo per utenti autenticati)
   async uploadFile(file: File): Promise<string> {
-    const token = await this.getAuthToken();
-    
-    // Validazione del file
-    const maxSize = 10 * 1024 * 1024; // 10MB
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'video/mp4', 'video/webm'];
-    
+    const token = await this.requireToken();
+
+    const maxSize = 5 * 1024 * 1024;
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'];
+
     if (file.size > maxSize) {
-      throw new Error('Il file è troppo grande. Dimensione massima: 10MB');
+      throw new Error('Il file è troppo grande. Dimensione massima: 5 MB');
     }
-    
+
     if (!allowedTypes.includes(file.type)) {
-      throw new Error('Tipo di file non supportato. Sono consentite immagini (JPEG, PNG, GIF, WebP) e video (MP4, WebM)');
+      throw new Error('Formato non supportato. Usa PNG, JPEG, WebP, GIF o AVIF.');
     }
 
     const formData = new FormData();
@@ -632,32 +395,40 @@ export class NeonApiClient {
     const response = await fetch(`${API_BASE_URL}/uploads`, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${token}`,
+        Authorization: `Bearer ${token}`,
       },
       body: formData,
     });
 
-    if (!response.ok) {
-      throw new Error(`Upload fallito: ${response.status}`);
+    if (response.status === 401) {
+      this.clearSession();
+      throw new Error('Sessione scaduta. Accedi di nuovo.');
     }
 
-    const result = await response.json();
+    if (!response.ok) {
+      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(payload?.error ?? `Upload fallito (${response.status}).`);
+    }
+
+    const result = (await response.json()) as { url: string };
     return result.url;
   }
 
-  // Funzione helper per creare un post con file
-  async createPostWithContent(content: string, file?: File): Promise<any> {
-    let mediaUrl: string | null = null;
-    
-    if (file) {
-      try {
-        mediaUrl = await this.uploadFile(file);
-      } catch (error) {
-        throw new Error(`Upload del file fallito: ${error instanceof Error ? error.message : 'Errore sconosciuto'}`);
-      }
-    }
-    
-    return await this.createPost(content, mediaUrl);
+  // Helper pubblici: utili per pagine o componenti che leggono senza account.
+  async getPublicPosts(): Promise<PostView[]> {
+    return (await this.loadSnapshot()).posts;
+  }
+
+  async getComments(postId: number): Promise<CommentView[]> {
+    return (await this.loadSnapshot()).comments.filter((comment) => comment.post_id === postId);
+  }
+
+  async getUserProfile(userId: number): Promise<User | undefined> {
+    return (await this.loadSnapshot()).users.find((user) => user.id === userId);
+  }
+
+  async getAllUsers(): Promise<User[]> {
+    return (await this.loadSnapshot()).users;
   }
 }
 

@@ -21,7 +21,7 @@ export interface ServiceStatus {
 }
 
 export interface Snapshot {
-  me: User;
+  me: User | null;
   users: User[];
   posts: PostView[];
   comments: CommentView[];
@@ -35,8 +35,13 @@ export interface Snapshot {
  * Il frontend mantiene uno snapshot completo in memoria: le funzioni di
  * lettura di `repo.ts` restano sincrone e la UI non deve gestire loading
  * state per ogni card. Le mutazioni restituiscono uno snapshot aggiornato.
+ *
+ * Con `me = null` lo snapshot è quello pubblico: nessuna email, nessun
+ * like/follow personale. Lo usano i visitatori non autenticati.
  */
-export async function getSnapshot(me: User): Promise<Snapshot> {
+export async function getSnapshot(me: User | null): Promise<Snapshot> {
+  const viewerId = me?.id ?? 0;
+
   const [usersResult, postsResult, commentsResult, followsResult, statsResult] =
     await Promise.all([
       pool.query<User>(
@@ -45,7 +50,7 @@ export async function getSnapshot(me: User): Promise<Snapshot> {
                 bio, avatar_url, created_at
            FROM nebula.users
           ORDER BY id ASC`,
-        [me.id],
+        [viewerId],
       ),
       pool.query<PostView>(
         `SELECT p.id, p.user_id, p.content, p.media_url, p.created_at,
@@ -64,7 +69,7 @@ export async function getSnapshot(me: User): Promise<Snapshot> {
            JOIN nebula.users u ON u.id = p.user_id
           ORDER BY p.created_at DESC
           LIMIT 120`,
-        [me.id],
+        [viewerId],
       ),
       pool.query<CommentView>(
         `SELECT c.id, c.post_id, c.user_id, c.content, c.created_at,

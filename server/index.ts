@@ -117,8 +117,17 @@ app.get('/health', async (c) => {
   }
 });
 
-app.get('/bootstrap', requireUser, async (c) => {
-  return c.json(await getSnapshot(c.get('user')));
+/**
+ * Endpoint pubblico: senza token restituisce lo snapshot pubblico
+ * (`me: null`, nessuna email, nessun like/follow personale). Con un token
+ * valido restituisce lo snapshot dell'utente autenticato.
+ */
+app.get('/bootstrap', async (c) => {
+  const identity = await verifyRequest(c.req.raw);
+  const user = identity ? await ensureUser(identity) : null;
+
+  c.header('Cache-Control', 'no-store');
+  return c.json(await getSnapshot(user));
 });
 
 app.get('/realtime/seal', requireUser, async (c) => {

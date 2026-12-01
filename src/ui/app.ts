@@ -13,11 +13,11 @@ import {
   timeAgo,
 } from './format';
 import { icon, type IconName } from './icons';
+import { ThemeToggle } from './theme-toggle';
 
 type View = 'home' | 'explore' | 'profile';
 type ToastTone = 'success' | 'info' | 'error';
-
-
+type AuthMode = 'login' | 'signup';
 
 interface AppState {
   view: View;
@@ -31,6 +31,10 @@ interface AppState {
   accountOpen: boolean;
   editProfileOpen: boolean;
   neonInfoOpen: boolean;
+  authOpen: boolean;
+  authMode: AuthMode;
+  authError: string | null;
+  authBusy: boolean;
 }
 
 function excerpt(text: string, max = 118): string {
@@ -41,14 +45,11 @@ function excerpt(text: string, max = 118): string {
 export class App {
   private readonly root: HTMLElement;
   private readonly state: AppState;
+  private readonly themeToggle = new ThemeToggle();
 
   constructor(snapshot: Snapshot) {
     const root = document.querySelector<HTMLElement>('#app');
     if (!root) throw new Error('Elemento #app non trovato.');
-
-    if (!snapshot.me) {
-      throw new Error('Nessun utente autenticato.');
-    }
 
     this.root = root;
     this.state = {
@@ -63,6 +64,10 @@ export class App {
       accountOpen: false,
       editProfileOpen: false,
       neonInfoOpen: false,
+      authOpen: false,
+      authMode: 'login',
+      authError: null,
+      authBusy: false,
     };
 
     this.bindEvents();
@@ -115,20 +120,22 @@ export class App {
     this.root.addEventListener('keydown', (event) => this.handleKeydown(event));
   }
 
-  private refreshMe(): User {
-    if (!this.state.snapshot.me) {
-      throw new Error('Utente corrente non trovato.');
-    }
+  private get me(): User | null {
     return this.state.snapshot.me;
   }
 
   private render(): void {
-    const me = this.refreshMe();
-    this.root.innerHTML = this.layout(me);
+    this.root.innerHTML = this.layout(this.me);
     this.syncNetwork();
+    this.mountThemeToggle();
   }
 
-  private layout(me: User): string {
+  private mountThemeToggle(): void {
+    const slot = this.root.querySelector<HTMLElement>('[data-theme-mount]');
+    if (slot) slot.append(this.themeToggle.render());
+  }
+
+  private layout(me: User | null): string {
     return `
       ${this.mobileTopbar(me)}
       <div class="shell">
@@ -139,25 +146,29 @@ export class App {
         ${this.rail(me)}
       </div>
       ${this.mobileNav(me)}
-      ${this.state.accountOpen ? this.accountModal(me) : ''}
-      ${this.state.editProfileOpen ? this.profileEditModal(me) : ''}
+      ${this.state.accountOpen && me ? this.accountModal(me) : ''}
+      ${this.state.editProfileOpen && me ? this.profileEditModal(me) : ''}
       ${this.state.neonInfoOpen ? this.neonInfoModal() : ''}
+      ${this.state.authOpen ? this.authModal() : ''}
     `;
   }
 
-  private viewContent(me: User): string {
+  private viewContent(me: User | null): string {
     if (this.state.view === 'explore') return this.renderExplore(me);
+
     if (this.state.view === 'profile') {
-      return this.renderProfile(this.state.profileUsername ?? me.username, me);
+      const username = this.state.profileUsername ?? me?.username;
+      if (username) return this.renderProfile(username, me);
+      return this.renderHome(me);
     }
+
     return this.renderHome(me);
   }
 
-  private isOwnProfile(me: User): boolean {
-    return (
-      this.state.view === 'profile' &&
-      (this.state.profileUsername ?? me.username).toLowerCase() === me.username.toLowerCase()
-    );
+  private isOwnProfile(me: User | null): boolean {
+    if (!me || this.state.view !== 'profile') return false;
+
+    return (this.state.profileUsername ?? me.username).toLowerCase() === me.username.toLowerCase();
   }
 
   private navButton(
@@ -175,7 +186,7 @@ export class App {
     `;
   }
 
-  private sidebar(me: User): string {
+  private sidebar(me: User | null): string {
     const isHome = this.state.view === 'home';
     const isExplore = this.state.view === 'explore';
     const isProfile = this.isOwnProfile(me);
@@ -190,12 +201,18 @@ export class App {
         <nav class="side-nav" aria-label="Navigazione principale">
           ${this.navButton('home', 'Home', 'home', isHome)}
           ${this.navButton('explore', 'Esplora', 'compass', isExplore)}
-          ${this.navButton('profile', 'Profilo', 'user', isProfile)}
+          ${me ? this.navButton('profile', 'Profilo', 'user', isProfile) : ''}
         </nav>
 
-        <button class="btn btn-primary btn-block compose-cta" data-action="focus-composer">
-          ${icon('plus', 18)} Nuovo post
-        </button>
+        ${
+          me
+            ? `<button class="btn btn-primary btn-block compose-cta" data-action="focus-composer">
+                ${icon('plus', 18)} Nuovo post
+              </button>`
+            : `<button class="btn btn-primary btn-block compose-cta" data-action="open-auth">
+                ${icon('sparkles', 18)} Accedi per pubblicare
+              </button>`
+        }
 
         <div class="sidebar-spacer"></div>
 
@@ -211,14 +228,26 @@ export class App {
             : ''
         }
 
-        <button class="account-button" data-action="toggle-account" aria-haspopup="dialog">
-          ${avatar(me, 'sm')}
-          <span class="account-button-text">
-            <strong>${escapeHtml(displayName(me.username))}</strong>
-            <span>@${escapeHtml(me.username)} · demo</span>
-          </span>
-          ${icon('chevronDown', 16)}
-        </button>
+        ${
+          me
+            ? `<button class="account-button" data-action="toggle-account" aria-haspopup="dialog">
+                ${avatar(me, 'sm')}
+                <span class="account-button-text">
+                  <strong>${escapeHtml(displayName(me.username))}</strong>
+                  <span>@${escapeHtml(me.username)} · account</span>
+                </span>
+                ${icon('chevronDown', 16)}
+              </button>`
+            : `<div class="guest-card">
+                <span class="guest-badge">${icon('globe', 13)} Ospite</span>
+                <strong>Stai esplorando Nebula</strong>
+                <p>Leggi post e commenti liberamente. Accedi per pubblicare, mettere like e seguire persone.</p>
+                <div class="guest-card-actions">
+                  <button class="btn btn-primary btn-sm" data-action="open-auth">Accedi</button>
+                  <button class="btn btn-ghost btn-sm" data-action="open-auth" data-mode="signup">Crea account</button>
+                </div>
+              </div>`
+        }
 
         <div class="sidebar-foot">
           <button class="side-link" data-action="refresh-data">
@@ -231,13 +260,16 @@ export class App {
             <span>Info Neon</span>
             <span class="side-link-meta">DB</span>
           </button>
-          <span class="net-status" data-network></span>
+          <div class="sidebar-foot-row">
+            <span class="net-status" data-network></span>
+            <span class="theme-slot" data-theme-mount></span>
+          </div>
         </div>
       </aside>
     `;
   }
 
-  private mobileTopbar(me: User): string {
+  private mobileTopbar(me: User | null): string {
     return `
       <header class="mobile-topbar">
         <button class="brand brand-sm" data-action="nav" data-view="home" aria-label="Nebula, vai alla home">
@@ -246,15 +278,19 @@ export class App {
         </button>
         <div class="mobile-topbar-actions">
           <button class="icon-btn" data-action="refresh-data" aria-label="Aggiorna dati">${icon('refresh', 19)}</button>
-          <button class="mobile-account" data-action="toggle-account" aria-label="Account">
-            ${avatar(me, 'sm')}
-          </button>
+          ${
+            me
+              ? `<button class="mobile-account" data-action="toggle-account" aria-label="Account">
+                  ${avatar(me, 'sm')}
+                </button>`
+              : `<button class="btn btn-primary btn-sm" data-action="open-auth">Accedi</button>`
+          }
         </div>
       </header>
     `;
   }
 
-  private mobileNav(me: User): string {
+  private mobileNav(me: User | null): string {
     return `
       <nav class="mobile-nav" aria-label="Navigazione mobile">
         <button class="mobile-nav-item ${this.state.view === 'home' ? 'is-active' : ''}" data-action="nav" data-view="home">
@@ -263,35 +299,58 @@ export class App {
         <button class="mobile-nav-item ${this.state.view === 'explore' ? 'is-active' : ''}" data-action="nav" data-view="explore">
           ${icon('compass', 20)}<span>Esplora</span>
         </button>
-        <button class="mobile-nav-item mobile-nav-compose" data-action="focus-composer">
-          <span class="mobile-compose-orb">${icon('plus', 20)}</span><span>Post</span>
-        </button>
-        <button class="mobile-nav-item ${this.isOwnProfile(me) ? 'is-active' : ''}" data-action="nav" data-view="profile">
-          ${icon('user', 20)}<span>Profilo</span>
-        </button>
+        ${
+          me
+            ? `<button class="mobile-nav-item mobile-nav-compose" data-action="focus-composer">
+                <span class="mobile-compose-orb">${icon('plus', 20)}</span><span>Post</span>
+              </button>
+              <button class="mobile-nav-item ${this.isOwnProfile(me) ? 'is-active' : ''}" data-action="nav" data-view="profile">
+                ${icon('user', 20)}<span>Profilo</span>
+              </button>`
+            : `<button class="mobile-nav-item mobile-nav-compose" data-action="open-auth">
+                <span class="mobile-compose-orb">${icon('user', 20)}</span><span>Accedi</span>
+              </button>
+              <button class="mobile-nav-item" data-action="open-auth" data-mode="signup">
+                ${icon('sparkles', 20)}<span>Registrati</span>
+              </button>`
+        }
       </nav>
     `;
   }
 
-  private renderHome(me: User): string {
+  private renderHome(me: User | null): string {
+    const followingLocked = this.state.feedTab === 'following' && !me;
+
     // Filtra i post in base alla tab selezionata
     let posts = this.state.snapshot.posts;
-    if (this.state.feedTab === 'following') {
-      const followingIds = this.state.snapshot.follows.map(f => f.followee_id);
-      posts = posts.filter(post => followingIds.includes(post.user_id));
+    if (this.state.feedTab === 'following' && me) {
+      const followingIds = this.state.snapshot.follows
+        .filter((follow) => follow.follower_id === me.id)
+        .map((follow) => follow.followee_id);
+      posts = posts.filter((post) => followingIds.includes(post.user_id));
+    } else if (followingLocked) {
+      posts = [];
     }
+
+    const eyebrow = me ? `${greeting()}, ${escapeHtml(displayName(me.username))}` : 'Benvenuto su Nebula';
+    const headline = me
+      ? 'La tua <span class="grad-text">orbita</span>'
+      : 'Esplora la <span class="grad-text">costellazione</span>';
+    const copy = me
+      ? 'La timeline di Nebula. I dati sono salvati su Neon.'
+      : 'La home è pubblica: leggi post, commenti e profili. Accedi per pubblicare, mettere like e seguire persone.';
 
     return `
       <header class="view-head">
         <div>
-          <span class="eyebrow">${greeting()}, ${escapeHtml(displayName(me.username))}</span>
-          <h1>La tua <span class="grad-text">orbita</span></h1>
-          <p>La timeline di Nebula. I dati sono salvati su Neon.</p>
+          <span class="eyebrow">${eyebrow}</span>
+          <h1>${headline}</h1>
+          <p>${copy}</p>
         </div>
         <div class="live-pill"><span class="live-dot"></span> ${this.state.snapshot.stats.posts} post live</div>
       </header>
 
-      ${this.composer(me)}
+      ${me ? this.composer(me) : this.guestComposer()}
 
       <div class="feed-toolbar">
         <div class="segmented" role="tablist" aria-label="Filtra la timeline">
@@ -305,13 +364,41 @@ export class App {
         ${
           posts.length
             ? posts.map((post, index) => this.postCard(post, me, index)).join('')
-            : this.emptyState(
-                'users',
-                'La tua rete è silenziosa',
-                'Segui qualcuno o pubblica il primo post per riempire questa orbita.',
-                `<button class="btn btn-primary btn-sm" data-action="nav" data-view="explore">Esplora persone</button>`,
-              )
+            : followingLocked
+              ? this.emptyState(
+                  'lock',
+                  'Accedi per vedere i tuoi seguiti',
+                  'La timeline “Seguiti” è personale. Con un account puoi seguire persone e ritrovare i loro post qui.',
+                  `<div class="empty-actions">
+                    <button class="btn btn-primary btn-sm" data-action="open-auth">Accedi</button>
+                    <button class="btn btn-ghost btn-sm" data-action="open-auth" data-mode="signup">Crea account</button>
+                  </div>`,
+                )
+              : this.emptyState(
+                  'users',
+                  me ? 'La tua rete è silenziosa' : 'Ancora nessun post',
+                  me
+                    ? 'Segui qualcuno o pubblica il primo post per riempire questa orbita.'
+                    : 'Quando qualcuno pubblica, lo vedrai qui. Intanto puoi esplorare le persone di Nebula.',
+                  `<button class="btn btn-primary btn-sm" data-action="nav" data-view="explore">Esplora persone</button>`,
+                )
         }
+      </div>
+    `;
+  }
+
+  private guestComposer(): string {
+    return `
+      <div class="guest-composer">
+        <span class="guest-composer-icon">${icon('sparkles', 22)}</span>
+        <div class="guest-composer-text">
+          <strong>Entra nell'orbita</strong>
+          <p>Con un account puoi pubblicare post, mettere like, commentare e seguire altri profili.</p>
+        </div>
+        <div class="guest-composer-actions">
+          <button class="btn btn-primary btn-sm" data-action="open-auth">Accedi</button>
+          <button class="btn btn-ghost btn-sm" data-action="open-auth" data-mode="signup">Crea account</button>
+        </div>
       </div>
     `;
   }
@@ -363,9 +450,9 @@ export class App {
     `;
   }
 
-  private postCard(post: PostView, me: User, index: number): string {
+  private postCard(post: PostView, me: User | null, index: number): string {
     const expanded = this.state.commentsOpen.has(post.id);
-    const mine = post.user_id === me.id;
+    const mine = me ? post.user_id === me.id : false;
     const canFollow = !mine && !post.is_following;
     const media = post.media_url
       ? `<div class="post-media"><img src="${escapeHtml(post.media_url)}" alt="Immagine del post di @${escapeHtml(post.username)}" loading="lazy" decoding="async"></div>`
@@ -414,7 +501,7 @@ export class App {
     `;
   }
 
-  private commentsSection(post: PostView, me: User): string {
+  private commentsSection(post: PostView, me: User | null): string {
     // Filtra i commenti dallo snapshot
     const comments = this.state.snapshot.comments.filter(c => c.post_id === post.id);
     const draft = this.state.drafts.get(`comment:${post.id}`) ?? '';
@@ -442,34 +529,41 @@ export class App {
                   `,
                   )
                   .join('')
-              : `<p class="comments-empty">Nessun commento. Inizia tu ✨</p>`
+              : `<p class="comments-empty">${me ? 'Nessun commento. Inizia tu ✨' : 'Nessun commento, per ora.'}</p>`
           }
         </div>
-        <form class="comment-form" data-form="comment" data-post="${post.id}">
-          ${avatar(me, 'xs')}
-          <input
-            type="text"
-            name="content"
-            data-draft="comment:${post.id}"
-            value="${escapeHtml(draft)}"
-            maxlength="240"
-            autocomplete="off"
-            placeholder="Scrivi un commento…"
-            aria-label="Scrivi un commento"
-          >
-          <button class="comment-send" type="submit" aria-label="Invia commento">${icon('send', 17)}</button>
-        </form>
+        ${
+          me
+            ? `<form class="comment-form" data-form="comment" data-post="${post.id}">
+                ${avatar(me, 'xs')}
+                <input
+                  type="text"
+                  name="content"
+                  data-draft="comment:${post.id}"
+                  value="${escapeHtml(draft)}"
+                  maxlength="240"
+                  autocomplete="off"
+                  placeholder="Scrivi un commento…"
+                  aria-label="Scrivi un commento"
+                >
+                <button class="comment-send" type="submit" aria-label="Invia commento">${icon('send', 17)}</button>
+              </form>`
+            : `<div class="comment-login">
+                <span>${icon('lock', 14)} Accedi per commentare</span>
+                <button class="btn btn-ghost btn-xs" data-action="open-auth">Accedi</button>
+              </div>`
+        }
       </section>
     `;
   }
 
-  private renderExplore(me: User): string {
+  private renderExplore(me: User | null): string {
     return `
       <header class="view-head">
         <div>
           <span class="eyebrow">Scopri</span>
           <h1>Nuove <span class="grad-text">costellazioni</span></h1>
-          <p>Persone, idee e post che stanno girando nella demo.</p>
+          <p>Persone, idee e post che stanno girando su Nebula.</p>
         </div>
       </header>
 
@@ -492,15 +586,14 @@ export class App {
     `;
   }
 
-  private exploreBody(me: User): string {
+  private exploreBody(me: User | null): string {
     const query = this.state.search.trim();
 
     if (query) {
-      // Cerca utenti nello snapshot
-      const results = this.state.snapshot.users.filter(user => 
+      // Cerca utenti nello snapshot (le email non sono pubbliche).
+      const results = this.state.snapshot.users.filter(user =>
         user.username.toLowerCase().includes(query.toLowerCase()) ||
-        user.bio.toLowerCase().includes(query.toLowerCase()) ||
-        user.email.toLowerCase().includes(query.toLowerCase())
+        user.bio.toLowerCase().includes(query.toLowerCase())
       );
 
       return `
@@ -515,7 +608,7 @@ export class App {
           ${
             results.length
               ? `<div class="user-list">${results.map((user) => this.userRow(user, me)).join('')}</div>`
-              : this.emptyState('search', 'Nessun risultato', 'Prova con un altro username, una bio o un’email.')
+              : this.emptyState('search', 'Nessun risultato', 'Prova con un altro username o con parole della bio.')
           }
         </section>
         ${this.trendingTagsCard()}
@@ -523,8 +616,12 @@ export class App {
     }
 
     // Usa suggerimenti e trending dallo snapshot
-    const suggestions = this.state.snapshot.users.slice(0, 6);
-    const trending = this.state.snapshot.posts.slice(0, 4);
+    const suggestions = this.state.snapshot.users
+      .filter((user) => user.id !== me?.id)
+      .slice(0, 6);
+    const trending = [...this.state.snapshot.posts]
+      .sort((a, b) => b.like_count - a.like_count)
+      .slice(0, 4);
 
     return `
       <section class="card panel">
@@ -538,7 +635,7 @@ export class App {
         ${
           suggestions.length
             ? `<div class="user-grid">${suggestions.map((user) => this.userCard(user, me)).join('')}</div>`
-            : this.emptyState('check', 'Segui già tutti', 'Hai già una rete completa. Prova a cambiare account demo.')
+            : this.emptyState('check', 'Nessun altro profilo', 'Hai già una rete completa. Prova a cercare altre persone.')
         }
       </section>
 
@@ -615,28 +712,30 @@ export class App {
     `;
   }
 
-  private renderProfile(username: string, me: User): string {
+  private renderProfile(username: string, me: User | null): string {
     // Cerca l'utente nello snapshot
     const user = this.state.snapshot.users.find(u => u.username.toLowerCase() === username.toLowerCase());
-    
+
     if (!user) {
       return this.emptyState(
         'users',
         'Profilo non trovato',
-        `@${username} non esiste su Neon.`,
+        `@${username} non esiste su Nebula.`,
         `<button class="btn btn-primary btn-sm" data-action="nav" data-view="home">Torna alla home</button>`,
       );
     }
 
     // Filtra i post dell'utente
     const posts = this.state.snapshot.posts.filter(post => post.user_id === user.id);
-    const isMe = user.id === me.id;
-    
+    const isMe = me ? user.id === me.id : false;
+
     // Calcola statistiche dallo snapshot
     const followerCount = this.state.snapshot.follows.filter(f => f.followee_id === user.id).length;
     const followingCount = this.state.snapshot.follows.filter(f => f.follower_id === user.id).length;
     const postCount = posts.length;
-    const isFollowing = this.state.snapshot.follows.some(f => f.follower_id === me.id && f.followee_id === user.id);
+    const isFollowing = me
+      ? this.state.snapshot.follows.some(f => f.follower_id === me.id && f.followee_id === user.id)
+      : false;
 
     return `
       <section class="profile-hero">
@@ -701,31 +800,60 @@ export class App {
     `;
   }
 
-  private rail(me: User): string {
+  private rail(me: User | null): string {
     // Usa i dati dallo snapshot
-    const suggestions = this.state.snapshot.users.slice(0, 3);
+    const suggestions = this.state.snapshot.users
+      .filter((user) => user.id !== me?.id)
+      .slice(0, 3);
     const stats = this.state.snapshot.stats;
+    const myPostCount = me
+      ? this.state.snapshot.posts.filter((post) => post.user_id === me.id).length
+      : 0;
+    const myFollowerCount = me
+      ? this.state.snapshot.follows.filter((follow) => follow.followee_id === me.id).length
+      : 0;
+    const myFollowingCount = me
+      ? this.state.snapshot.follows.filter((follow) => follow.follower_id === me.id).length
+      : 0;
 
     return `
       <aside class="rail">
-        <section class="rail-profile">
-          <div class="rail-cover">
-            <span class="cover-glow cover-glow-a"></span>
-            <span class="cover-glow cover-glow-b"></span>
-          </div>
-          <div class="rail-profile-body">
-            ${avatar(me, 'lg')}
-            <h3>${escapeHtml(displayName(me.username))}</h3>
-            <span class="handle">@${escapeHtml(me.username)}</span>
-            <p>${escapeHtml(me.bio || 'Nessuna bio, per ora.')}</p>
-            <div class="rail-stats">
-              <div><strong>${formatCount(me.post_count ?? 0)}</strong><span>post</span></div>
-              <div><strong>${formatCount(me.follower_count ?? 0)}</strong><span>follower</span></div>
-              <div><strong>${formatCount(me.following_count ?? 0)}</strong><span>seguiti</span></div>
-            </div>
-            <button class="btn btn-ghost btn-sm btn-block" data-action="profile" data-username="${escapeHtml(me.username)}">Vedi profilo</button>
-          </div>
-        </section>
+        ${
+          me
+            ? `<section class="rail-profile">
+                <div class="rail-cover">
+                  <span class="cover-glow cover-glow-a"></span>
+                  <span class="cover-glow cover-glow-b"></span>
+                </div>
+                <div class="rail-profile-body">
+                  ${avatar(me, 'lg')}
+                  <h3>${escapeHtml(displayName(me.username))}</h3>
+                  <span class="handle">@${escapeHtml(me.username)}</span>
+                  <p>${escapeHtml(me.bio || 'Nessuna bio, per ora.')}</p>
+                  <div class="rail-stats">
+                    <div><strong>${formatCount(myPostCount)}</strong><span>post</span></div>
+                    <div><strong>${formatCount(myFollowerCount)}</strong><span>follower</span></div>
+                    <div><strong>${formatCount(myFollowingCount)}</strong><span>seguiti</span></div>
+                  </div>
+                  <button class="btn btn-ghost btn-sm btn-block" data-action="profile" data-username="${escapeHtml(me.username)}">Vedi profilo</button>
+                </div>
+              </section>`
+            : `<section class="rail-profile rail-guest">
+                <div class="rail-cover">
+                  <span class="cover-glow cover-glow-a"></span>
+                  <span class="cover-glow cover-glow-b"></span>
+                </div>
+                <div class="rail-profile-body">
+                  <span class="rail-guest-icon">${icon('globe', 30)}</span>
+                  <h3>Naviga come ospite</h3>
+                  <p>La lettura è libera. Accedi per pubblicare, mettere like, commentare e seguire profili.</p>
+                  <div class="rail-guest-actions">
+                    <button class="btn btn-primary btn-sm btn-block" data-action="open-auth">Accedi</button>
+                    <button class="btn btn-ghost btn-sm btn-block" data-action="open-auth" data-mode="signup">Crea account</button>
+                  </div>
+                </div>
+              </section>`
+        }
 
         <section class="card rail-card">
           <div class="section-head compact">
@@ -801,22 +929,31 @@ export class App {
     `;
   }
 
-  private userRow(user: User | UserSuggestion, me: User): string {
+  private userRow(user: User | UserSuggestion, me: User | null): string {
+    const followerCount = this.state.snapshot.follows.filter((f) => f.followee_id === user.id).length;
+    const isFollowing = me
+      ? this.state.snapshot.follows.some((f) => f.follower_id === me.id && f.followee_id === user.id)
+      : false;
+
     return `
       <div class="user-row">
         <button class="user-row-main" data-action="profile" data-username="${escapeHtml(user.username)}">
           ${avatar(user, 'sm')}
           <span class="user-row-text">
             <strong>${escapeHtml(displayName(user.username))}</strong>
-            <span>@${escapeHtml(user.username)} · ${formatCount(user.follower_count || 0)} follower</span>
+            <span>@${escapeHtml(user.username)} · ${formatCount(followerCount)} follower</span>
           </span>
         </button>
-        ${this.followButton(user.id, Boolean((user as any).is_following), user.id === me.id, true)}
+        ${this.followButton(user.id, isFollowing, user.id === me?.id, true)}
       </div>
     `;
   }
 
-  private userCard(user: User | UserSuggestion, me: User): string {
+  private userCard(user: User | UserSuggestion, me: User | null): string {
+    const followerCount = this.state.snapshot.follows.filter((f) => f.followee_id === user.id).length;
+    const isFollowing = me
+      ? this.state.snapshot.follows.some((f) => f.follower_id === me.id && f.followee_id === user.id)
+      : false;
     return `
       <article class="user-card">
         <button class="user-card-avatar" data-action="profile" data-username="${escapeHtml(user.username)}" aria-label="Profilo di @${escapeHtml(user.username)}">
@@ -828,8 +965,8 @@ export class App {
         </div>
         <p class="user-card-bio">${escapeHtml(user.bio || 'Nessuna bio, per ora.')}</p>
         <div class="user-card-footer">
-          <span class="user-card-followers">${icon('users', 13)} ${formatCount(user.follower_count || 0)}</span>
-          ${this.followButton(user.id, Boolean((user as any).is_following), user.id === me.id)}
+          <span class="user-card-followers">${icon('users', 13)} ${formatCount(followerCount)}</span>
+          ${this.followButton(user.id, isFollowing, user.id === me?.id)}
         </div>
       </article>
     `;
@@ -868,6 +1005,108 @@ export class App {
     `;
   }
 
+  private openAuth(mode: AuthMode = 'login'): void {
+    this.state.authOpen = true;
+    this.state.authMode = mode;
+    this.state.authError = null;
+    this.state.authBusy = false;
+    this.state.accountOpen = false;
+    this.state.editProfileOpen = false;
+    this.state.neonInfoOpen = false;
+    this.render();
+
+    window.requestAnimationFrame(() => {
+      this.root.querySelector<HTMLInputElement>('[data-auth-field="email"]')?.focus();
+    });
+  }
+
+  private authModal(): string {
+    const isLogin = this.state.authMode === 'login';
+    const busy = this.state.authBusy;
+    const error = this.state.authError;
+
+    return this.modalShell(
+      isLogin ? 'Bentornato' : 'Unisciti a Nebula',
+      isLogin ? 'Accedi al tuo account' : 'Crea il tuo account',
+      `
+        <p class="modal-copy">
+          ${
+            isLogin
+              ? 'Accedi con l’email e la password del tuo account Neon Auth. La home resta leggibile anche senza account.'
+              : 'Scegli uno username, un’email e una password. Potrai pubblicare, mettere like, commentare e seguire altri profili.'
+          }
+        </p>
+
+        <form class="auth-form" data-form="${isLogin ? 'login' : 'signup'}">
+          ${
+            isLogin
+              ? ''
+              : `<label class="field">
+                  <span>Username</span>
+                  <input
+                    type="text"
+                    name="username"
+                    data-auth-field="username"
+                    required
+                    minlength="3"
+                    maxlength="20"
+                    pattern="[A-Za-z0-9_]+"
+                    autocomplete="username"
+                    placeholder="es. aurora"
+                  >
+                  <small>3-20 caratteri: lettere, numeri e underscore.</small>
+                </label>`
+          }
+
+          <label class="field">
+            <span>Email</span>
+            <input
+              type="email"
+              name="email"
+              data-auth-field="email"
+              required
+              autocomplete="email"
+              placeholder="tu@esempio.com"
+            >
+          </label>
+
+          <label class="field">
+            <span>Password</span>
+            <input
+              type="password"
+              name="password"
+              required
+              minlength="8"
+              autocomplete="${isLogin ? 'current-password' : 'new-password'}"
+              placeholder="Almeno 8 caratteri"
+            >
+          </label>
+
+          ${error ? `<p class="auth-error">${icon('alert', 15)} ${escapeHtml(error)}</p>` : ''}
+
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" ${busy ? 'disabled' : ''}>
+              Continua come ospite
+            </button>
+            <button type="submit" class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''}>
+              ${busy ? 'Attendi…' : isLogin ? `Accedi ${icon('arrowRight', 15)}` : `Crea account ${icon('sparkles', 15)}`}
+            </button>
+          </div>
+        </form>
+
+        <p class="auth-switch">
+          ${isLogin ? 'Non hai ancora un account?' : 'Hai già un account?'}
+          <button type="button" data-action="switch-auth-mode" data-mode="${isLogin ? 'signup' : 'login'}">
+            ${isLogin ? 'Registrati' : 'Accedi'}
+          </button>
+        </p>
+
+        <p class="modal-footnote">${icon('shield', 14)} Accesso protetto da Neon Auth. La lettura pubblica non richiede credenziali.</p>
+      `,
+      'auth-modal',
+    );
+  }
+
   private accountModal(me: User): string {
     return this.modalShell(
       'Il tuo account',
@@ -886,7 +1125,7 @@ export class App {
 
         <div class="account-actions">
           <button class="btn btn-primary btn-sm" data-action="edit-profile">${icon('edit', 15)} Modifica profilo</button>
-          <button class="btn btn-danger btn-sm" id="logout-btn">${icon('logout', 15)} Esci</button>
+          <button class="btn btn-danger btn-sm" data-action="logout">${icon('logout', 15)} Esci</button>
         </div>
 
         <p class="modal-footnote">${icon('shield', 14)} I tuoi dati sono protetti da autenticazione JWT su Neon.</p>
@@ -954,9 +1193,23 @@ export class App {
         break;
       }
 
+      case 'open-auth':
+        this.openAuth(target.dataset.mode === 'signup' ? 'signup' : 'login');
+        break;
+
+      case 'switch-auth-mode':
+        this.openAuth(target.dataset.mode === 'signup' ? 'signup' : 'login');
+        break;
+
       case 'feed-tab': {
         const tab = target.dataset.tab;
         if (tab === 'all' || tab === 'following') {
+          if (tab === 'following' && !this.me) {
+            this.notify('Accedi per vedere i post delle persone che segui', 'info');
+            this.openAuth('login');
+            break;
+          }
+
           this.state.feedTab = tab;
           this.render();
         }
@@ -966,6 +1219,13 @@ export class App {
       case 'like': {
         const postId = Number(target.dataset.post);
         if (!Number.isFinite(postId)) return;
+
+        if (!this.me) {
+          this.notify('Accedi per mettere like ai post', 'info');
+          this.openAuth('login');
+          break;
+        }
+
         try {
           await apiClient.toggleLike(postId);
           // Ricarica lo snapshot per avere i dati aggiornati
@@ -995,7 +1255,16 @@ export class App {
 
       case 'follow': {
         const userId = Number(target.dataset.user);
-        if (!Number.isFinite(userId) || userId === this.refreshMe().id) return;
+        if (!Number.isFinite(userId)) return;
+
+        const me = this.me;
+        if (!me) {
+          this.notify('Accedi per seguire questo profilo', 'info');
+          this.openAuth('login');
+          break;
+        }
+
+        if (userId === me.id) return;
 
         try {
           const snapshot = await apiClient.toggleFollow(userId);
@@ -1004,7 +1273,7 @@ export class App {
 
           const user = this.state.snapshot.users.find(u => u.id === userId);
           if (user) {
-            const isFollowing = this.state.snapshot.follows.some(f => f.follower_id === this.refreshMe().id && f.followee_id === userId);
+            const isFollowing = this.state.snapshot.follows.some(f => f.follower_id === me.id && f.followee_id === userId);
             this.notify(
               isFollowing ? `Ora segui @${user.username}` : `Non segui più @${user.username}`,
               isFollowing ? 'success' : 'info',
@@ -1017,10 +1286,19 @@ export class App {
       }
 
       case 'delete-post':
+        if (!this.me) {
+          this.openAuth('login');
+          break;
+        }
         this.deletePost(Number(target.dataset.post));
         break;
 
       case 'focus-composer':
+        if (!this.me) {
+          this.notify('Accedi per pubblicare un post', 'info');
+          this.openAuth('login');
+          break;
+        }
         this.focusComposer();
         break;
 
@@ -1055,6 +1333,11 @@ export class App {
       }
 
       case 'toggle-account': {
+        if (!this.me) {
+          this.openAuth('login');
+          break;
+        }
+
         this.state.accountOpen = !this.state.accountOpen;
         this.state.editProfileOpen = false;
         this.state.neonInfoOpen = false;
@@ -1102,6 +1385,11 @@ export class App {
         break;
 
       case 'edit-profile':
+        if (!this.me) {
+          this.openAuth('login');
+          break;
+        }
+
         this.state.drafts.delete('profile-bio');
         this.state.drafts.delete('profile-avatar');
         this.state.editProfileOpen = true;
@@ -1132,22 +1420,112 @@ export class App {
     const form = event.target;
     const formType = form.dataset.form;
 
+    if (formType === 'login') {
+      await this.submitLogin(form);
+      return;
+    }
+
+    if (formType === 'signup') {
+      await this.submitSignup(form);
+      return;
+    }
+
     if (formType === 'post') {
       await this.submitPost(form);
       return;
     }
 
     if (formType === 'comment') {
-      this.submitComment(form);
+      await this.submitComment(form);
       return;
     }
 
     if (formType === 'profile') {
-      this.submitProfile(form);
+      await this.submitProfile(form);
+    }
+  }
+
+  private async submitLogin(form: HTMLFormElement): Promise<void> {
+    const data = new FormData(form);
+    const email = String(data.get('email') ?? '').trim();
+    const password = String(data.get('password') ?? '');
+
+    if (!email || !password) {
+      this.state.authError = 'Inserisci email e password.';
+      this.render();
+      return;
+    }
+
+    this.state.authBusy = true;
+    this.state.authError = null;
+    this.render();
+
+    try {
+      const snapshot = await apiClient.signIn(email, password);
+      this.state.snapshot = snapshot;
+      this.state.authOpen = false;
+      this.state.authBusy = false;
+      this.render();
+
+      const username = snapshot.me?.username;
+      this.notify(username ? `Bentornato, @${username}` : 'Accesso completato');
+    } catch (error) {
+      this.state.authError = error instanceof Error ? error.message : 'Accesso non riuscito.';
+      this.state.authBusy = false;
+      this.render();
+    }
+  }
+
+  private async submitSignup(form: HTMLFormElement): Promise<void> {
+    const data = new FormData(form);
+    const email = String(data.get('email') ?? '').trim();
+    const password = String(data.get('password') ?? '');
+    const username = String(data.get('username') ?? '').trim();
+
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) {
+      this.state.authError = 'Lo username deve avere 3-20 caratteri: lettere, numeri e underscore.';
+      this.render();
+      return;
+    }
+
+    if (!email) {
+      this.state.authError = 'Inserisci un indirizzo email valido.';
+      this.render();
+      return;
+    }
+
+    if (password.length < 8) {
+      this.state.authError = 'La password deve avere almeno 8 caratteri.';
+      this.render();
+      return;
+    }
+
+    this.state.authBusy = true;
+    this.state.authError = null;
+    this.render();
+
+    try {
+      const snapshot = await apiClient.signUp(email, password, username);
+      this.state.snapshot = snapshot;
+      this.state.authOpen = false;
+      this.state.authBusy = false;
+      this.render();
+
+      const created = snapshot.me?.username;
+      this.notify(created ? `Account creato. Benvenuto, @${created}` : 'Account creato');
+    } catch (error) {
+      this.state.authError = error instanceof Error ? error.message : 'Registrazione non riuscita.';
+      this.state.authBusy = false;
+      this.render();
     }
   }
 
   private async submitPost(form: HTMLFormElement): Promise<void> {
+    if (!this.me) {
+      this.openAuth('login');
+      return;
+    }
+
     const data = new FormData(form);
     const content = String(data.get('content') ?? '');
     const fileInput = form.querySelector('input[type="file"]') as HTMLInputElement;
@@ -1191,6 +1569,11 @@ export class App {
   }
 
   private async submitComment(form: HTMLFormElement): Promise<void> {
+    if (!this.me) {
+      this.openAuth('login');
+      return;
+    }
+
     const postId = Number(form.dataset.post);
     const content = String(new FormData(form).get('content') ?? '');
 
@@ -1217,6 +1600,11 @@ export class App {
   }
 
   private async submitProfile(form: HTMLFormElement): Promise<void> {
+    if (!this.me) {
+      this.openAuth('login');
+      return;
+    }
+
     const data = new FormData(form);
     const bio = String(data.get('bio') ?? '');
     const avatarRaw = String(data.get('avatar') ?? '');
@@ -1294,12 +1682,17 @@ export class App {
     const clearButton = this.root.querySelector<HTMLElement>('[data-action="clear-search"]');
     if (clearButton) clearButton.hidden = this.state.search.length === 0;
 
-    results.innerHTML = this.exploreBody(this.refreshMe());
+    results.innerHTML = this.exploreBody(this.me);
   }
 
   private handleKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
-      if (this.state.accountOpen || this.state.neonInfoOpen || this.state.editProfileOpen) {
+      if (
+        this.state.accountOpen ||
+        this.state.neonInfoOpen ||
+        this.state.editProfileOpen ||
+        this.state.authOpen
+      ) {
         this.closeModals();
       }
       return;
@@ -1314,12 +1707,18 @@ export class App {
   }
 
   private navigate(view: View, username?: string): void {
+    if (view === 'profile' && !username && !this.me) {
+      this.openAuth('login');
+      return;
+    }
+
     this.state.view = view;
     this.state.profileUsername =
-      view === 'profile' ? (username ?? this.refreshMe().username) : null;
+      view === 'profile' ? (username ?? this.me?.username ?? null) : null;
     this.state.accountOpen = false;
     this.state.editProfileOpen = false;
     this.state.neonInfoOpen = false;
+    this.state.authOpen = false;
     this.render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -1346,6 +1745,9 @@ export class App {
     this.state.accountOpen = false;
     this.state.editProfileOpen = false;
     this.state.neonInfoOpen = false;
+    this.state.authOpen = false;
+    this.state.authError = null;
+    this.state.authBusy = false;
     this.render();
   }
 
@@ -1405,12 +1807,19 @@ export class App {
   private async logout(): Promise<void> {
     try {
       await apiClient.signOut();
-      localStorage.removeItem('nebula:me');
-      window.location.reload();
+      const snapshot = await apiClient.loadSnapshot();
+
+      this.state.snapshot = snapshot;
+      this.state.accountOpen = false;
+      this.state.editProfileOpen = false;
+      this.state.authOpen = false;
+      this.state.feedTab = 'all';
+      this.state.profileUsername = null;
+      this.state.view = 'home';
+      this.render();
+      this.notify('Sei uscito dal tuo account', 'info');
     } catch (error) {
-      console.error('Logout fallito:', error);
-      localStorage.removeItem('nebula:me');
-      window.location.reload();
+      this.notify(error instanceof Error ? error.message : 'Logout non riuscito', 'error');
     }
   }
 
