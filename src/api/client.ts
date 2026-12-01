@@ -58,6 +58,9 @@ export interface User {
   post_count?: number;
   follower_count?: number;
   following_count?: number;
+  posts: PostView[];
+  followers: User[];
+  following: User[];
 }
 
 export interface PostView {
