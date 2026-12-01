@@ -1,7 +1,12 @@
 # Nebula
 
-**Un social network demo che vive interamente nel browser.**  
-Niente backend, niente API, niente login: SQLite gira in WebAssembly grazie a [SQL.js](https://sql.js.org/) e il database viene salvato come vero file `.sqlite` dentro IndexedDB.
+**Un social network demo con backend Neon e frontend su GitHub Pages.**  
+La home è pubblica: chiunque può leggere post, commenti e profili senza account. Registrazione e login
+(Neon Auth) servono per pubblicare, mettere like, commentare e seguire altri profili.
+
+> **Nota:** la versione online su https://slash-as.github.io/demo/ usa PostgreSQL su Neon, Neon Auth,
+> Neon Functions e Object Storage. Le sezioni che seguono descrivono anche la versione storica
+> interamente nel browser con SQLite/SQL.js e IndexedDB.
 
 ![Anteprima di Nebula](docs/preview.png)
 
