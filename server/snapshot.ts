@@ -4,37 +4,16 @@ import { storageConfigured } from './storage';
 import type {
   CommentView,
   DbStats,
+  Follow,
   PostView,
+  Snapshot,
   User,
 } from '../src/types';
 
-export interface FollowEdge {
-  follower_id: number;
-  followee_id: number;
-}
-
-export interface ServiceStatus {
-  postgres: boolean;
-  auth: boolean;
-  storage: boolean;
-  realtime: boolean;
-}
-
-export interface Snapshot {
-  me: User | null;
-  users: User[];
-  posts: PostView[];
-  comments: CommentView[];
-  follows: FollowEdge[];
-  stats: DbStats;
-  revision: string;
-  services: ServiceStatus;
-}
-
 /**
- * Il frontend mantiene uno snapshot completo in memoria: le funzioni di
- * lettura di `repo.ts` restano sincrone e la UI non deve gestire loading
- * state per ogni card. Le mutazioni restituiscono uno snapshot aggiornato.
+ * Il frontend mantiene uno snapshot completo in memoria e le mutazioni
+ * restituiscono uno snapshot aggiornato: la UI non deve gestire loading
+ * state per ogni card né richieste di refresh extra.
  *
  * Con `me = null` lo snapshot è quello pubblico: nessuna email, nessun
  * like/follow personale. Lo usano i visitatori non autenticati.
@@ -79,8 +58,8 @@ export async function getSnapshot(me: User | null): Promise<Snapshot> {
           ORDER BY c.created_at ASC
           LIMIT 1000`,
       ),
-      pool.query<FollowEdge>(
-        'SELECT follower_id, followee_id FROM nebula.follows',
+      pool.query<Follow>(
+        'SELECT follower_id, followee_id, created_at FROM nebula.follows',
       ),
       pool.query<DbStats & { revision: string }>(
         `SELECT

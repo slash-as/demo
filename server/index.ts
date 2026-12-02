@@ -20,7 +20,7 @@ const app = new Hono<AppEnv>();
 const allowedOrigins = new Set(
   (
     process.env.NEBULA_ALLOWED_ORIGINS ??
-    'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,https://slash-as.github.io'
+    'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,https://slash-as.github.io'
   )
     .split(',')
     .map((origin) => origin.trim())

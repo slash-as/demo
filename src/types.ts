@@ -1,7 +1,6 @@
 /**
- * Tipi condivisi tra database e interfaccia.
- * Le query restituiscono anche campi calcolati (count, flag 0/1)
- * che SQLite non tipizza: qui li rendiamo espliciti per il resto dell'app.
+ * Tipi condivisi tra frontend e backend.
+ * Le date sono stringhe ISO 8601: il parsing avviene solo nella UI.
  */
 
 export interface User {
@@ -37,22 +36,10 @@ export interface CommentView {
   avatar_url: string;
 }
 
-export interface ProfileView {
-  user: User;
-  post_count: number;
-  follower_count: number;
-  following_count: number;
-  is_following: number;
-}
-
-export interface UserSuggestion extends User {
-  follower_count: number;
-  is_following: number;
-}
-
-export interface TagCount {
-  tag: string;
-  count: number;
+export interface Follow {
+  follower_id: number;
+  followee_id: number;
+  created_at: string;
 }
 
 export interface DbStats {
@@ -63,4 +50,30 @@ export interface DbStats {
   follows: number;
 }
 
-export type FeedScope = 'all' | 'following';
+export interface ServiceStatus {
+  postgres: boolean;
+  auth: boolean;
+  storage: boolean;
+  realtime: boolean;
+}
+
+/**
+ * Lo snapshot è l'unica fonte di verità della UI: contiene tutto ciò che
+ * serve per disegnare feed, profili e relazioni. Le mutazioni dell'API
+ * restituiscono uno snapshot aggiornato, quindi non servono richieste extra.
+ */
+export interface Snapshot {
+  me: User | null;
+  users: User[];
+  posts: PostView[];
+  comments: CommentView[];
+  follows: Follow[];
+  stats: DbStats;
+  revision: string;
+  services: ServiceStatus;
+}
+
+export type View = 'home' | 'explore' | 'profile';
+export type FeedTab = 'all' | 'following';
+export type AuthMode = 'login' | 'signup';
+export type ToastTone = 'success' | 'info' | 'error';

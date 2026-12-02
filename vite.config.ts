@@ -16,19 +16,19 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'Nebula — Social Demo',
+        name: 'Nebula — Social',
         short_name: 'Nebula',
         description:
-          'Una demo di social network che vive interamente nel browser: SQLite (SQL.js) + IndexedDB, zero backend.',
+          'Un social network semplice e veloce per condividere idee, immagini e conversazioni.',
         lang: 'it',
         dir: 'ltr',
         display: 'standalone',
         orientation: 'portrait-primary',
         start_url: './',
         scope: './',
-        theme_color: '#07070b',
-        background_color: '#07070b',
-        categories: ['social', 'productivity', 'developer'],
+        theme_color: '#f6f6f8',
+        background_color: '#f6f6f8',
+        categories: ['social'],
         icons: [
           {
             src: 'pwa-64x64.png',
@@ -54,7 +54,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2,wasm}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,

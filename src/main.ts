@@ -3,8 +3,8 @@ import '@fontsource-variable/space-grotesk';
 import './styles.css';
 
 import { apiClient } from './api/client';
-import { initPwaInstall } from './pwa';
 import { App } from './ui/app';
+import { initTheme } from './ui/theme';
 
 /**
  * Le immagini caricate dall'utente possono essere rotte:
@@ -19,6 +19,8 @@ document.addEventListener(
   },
   true,
 );
+
+initTheme();
 
 function hideBootScreen(): void {
   const boot = document.getElementById('boot');
@@ -67,10 +69,14 @@ async function boot(): Promise<void> {
     const app = new App(snapshot);
     app.mount();
 
-    initPwaInstall(() => app.refresh());
+    window.addEventListener('online', () => {
+      app.notify('Connessione ripristinata', 'info');
+      void app.refresh();
+    });
 
-    window.addEventListener('online', () => app.refresh());
-    window.addEventListener('offline', () => app.refresh());
+    window.addEventListener('offline', () => {
+      app.notify('Sei offline. Alcune azioni potrebbero non funzionare.', 'info');
+    });
 
     hideBootScreen();
 

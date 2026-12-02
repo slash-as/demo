@@ -2,7 +2,7 @@
 
 interface ImportMetaEnv {
   readonly VITE_API_BASE_URL?: string;
-  // Altre variabili d'ambiente possono essere aggiunte qui
+  readonly VITE_NEON_AUTH_URL?: string;
 }
 
 interface ImportMeta {

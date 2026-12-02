@@ -5,19 +5,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
       name="description"
-      content="Nebula: una demo di social network PWA con SQLite nel browser (SQL.js) e persistenza in IndexedDB."
+      content="Nebula: un social network semplice e veloce per condividere idee, immagini e conversazioni."
     />
-    <meta name="theme-color" content="#07070b" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#f6f6f8" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./apple-touch-icon-180x180.png" />
-    <title>Nebula · Social Demo</title>
+    <title>Nebula · Social</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('nebula:theme');
+          document.documentElement.dataset.theme = saved === 'dark' ? 'dark' : 'light';
+        } catch (_) {
+          document.documentElement.dataset.theme = 'light';
+        }
+      })();
+    </script>
     <style>
       :root {
+        color-scheme: light;
+        --boot-bg: #f6f6f8;
+        --boot-text: #16161a;
+        --boot-muted: #6b6b76;
+        --boot-border: #e4e4ea;
+        --boot-orb-inner: #f6f6f8;
+        --boot-error: #c62a2f;
+        --boot-error-border: rgba(198, 42, 47, 0.24);
+      }
+      :root[data-theme='dark'] {
         color-scheme: dark;
-        --boot-bg: #07070b;
-        --boot-text: #f4f4f8;
-        --boot-muted: #8d8da3;
+        --boot-bg: #0b0b0f;
+        --boot-text: #f4f4f7;
+        --boot-muted: #a1a1ad;
+        --boot-border: #262630;
+        --boot-orb-inner: #0b0b0f;
+        --boot-error: #ff9a9a;
+        --boot-error-border: rgba(255, 107, 107, 0.32);
       }
       * { box-sizing: border-box; }
       html, body { height: 100%; }
@@ -30,32 +54,32 @@
       .boot {
         position: fixed;
         inset: 0;
+        z-index: 100;
         display: grid;
         place-content: center;
         justify-items: center;
         gap: 18px;
         background:
-          radial-gradient(520px 360px at 50% 35%, rgba(139, 92, 246, 0.16), transparent 70%),
+          radial-gradient(520px 360px at 50% 35%, rgba(109, 74, 255, 0.1), transparent 70%),
           var(--boot-bg);
-        z-index: 100;
         transition: opacity 0.35s ease, visibility 0.35s ease;
       }
       .boot.is-hidden { opacity: 0; visibility: hidden; pointer-events: none; }
       .boot-orb {
+        position: relative;
         width: 74px;
         height: 74px;
         border-radius: 50%;
-        background: conic-gradient(from 210deg, #22d3ee, #8b5cf6, #f472b6, #22d3ee);
-        box-shadow: 0 0 44px rgba(139, 92, 246, 0.45);
+        background: conic-gradient(from 210deg, #22d3ee, #7c5cff, #f472b6, #22d3ee);
+        box-shadow: 0 18px 48px -18px rgba(109, 74, 255, 0.55);
         animation: boot-spin 2.6s linear infinite;
-        position: relative;
       }
       .boot-orb::after {
         content: '';
         position: absolute;
         inset: 15px;
         border-radius: 50%;
-        background: var(--boot-bg);
+        background: var(--boot-orb-inner);
       }
       .boot-name {
         margin: 4px 0 0;
@@ -73,9 +97,9 @@
         max-width: 340px;
         margin-top: 8px;
         padding: 12px 16px;
-        border: 1px solid rgba(248, 113, 113, 0.35);
+        border: 1px solid var(--boot-error-border);
         border-radius: 12px;
-        color: #fca5a5;
+        color: var(--boot-error);
         font-size: 0.8rem;
         line-height: 1.5;
         text-align: center;
@@ -85,7 +109,7 @@
         padding: 10px 20px;
         border: 0;
         border-radius: 999px;
-        background: linear-gradient(135deg, #8b5cf6, #22d3ee);
+        background: linear-gradient(135deg, #7c5cff, #5b36e8);
         color: #fff;
         font: inherit;
         font-size: 0.82rem;
@@ -102,7 +126,7 @@
     <div id="boot" class="boot" role="status" aria-live="polite">
       <div class="boot-orb" aria-hidden="true"></div>
       <p class="boot-name">Nebula</p>
-      <p class="boot-copy">Accendo il database nel browser…</p>
+      <p class="boot-copy">Preparo la tua timeline…</p>
     </div>
 
     <div id="app"></div>
@@ -110,7 +134,7 @@
 
     <noscript>
       <p style="padding: 24px; text-align: center">
-        Nebula ha bisogno di JavaScript per far girare SQLite nel browser.
+        Nebula ha bisogno di JavaScript per funzionare.
       </p>
     </noscript>
 

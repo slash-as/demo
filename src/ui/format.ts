@@ -13,6 +13,11 @@ export function displayName(username: string): string {
   return username.charAt(0).toUpperCase() + username.slice(1);
 }
 
+export function excerpt(text: string, max = 120): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max).trimEnd()}…` : clean;
+}
+
 function hashString(value: string): number {
   let hash = 0;
   for (let index = 0; index < value.length; index += 1) {
@@ -106,12 +111,4 @@ export function greeting(): string {
   if (hour < 13) return 'Buongiorno';
   if (hour < 18) return 'Buon pomeriggio';
   return 'Buonasera';
-}
-
-export function normalizeImageUrl(value: string): string | null {
-  const url = value.trim();
-  if (!url) return null;
-
-  if (/^(https?:\/\/|\/|\.\/|media\/|avatars\/)/i.test(url)) return url;
-  return null;
 }
